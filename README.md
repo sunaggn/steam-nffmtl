@@ -16,6 +16,9 @@ An exploratory EASE test and 21-directory comparisons for positive-review and an
 The bundled `examples/synthetic-smoke/` files are synthetic package examples and carry no research claims. The pipeline is *leakage-controlled*, not leakage-free: two assumptions about
 the source data remain unverified (see `unverified_assumptions` in every data card).
 
+**v0.4 (December 2026):** two pre-registered ablation controls (`shuffled_content`, `clean_target`) and their analysis
+scripts; see `docs/2026-12-ablation-preregistration.md` (plan, fixed before any run) and `docs/2026-12-ablation-runbook.md`.
+
 ## Install
 
 ```bash

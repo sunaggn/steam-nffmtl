@@ -146,3 +146,23 @@ The review confirmed the v0.3 identity and seed-repeat fixes and raised four poi
 * With `implicit` 0.7.3: **60 passed, 3 skipped** (the three CUDA tests).
 * With `implicit` made unimportable (`sys.modules["implicit"] = None`, imitating the reviewer's environment): **53 passed, 10 skipped** (7 for `implicit`, 3 for CUDA), **0 failed**; `preflight` exited with code 1.
 * These runs are on CPU with Torch 2.5.1; they do not replicate the reviewer's Torch 2.11 / CUDA results.
+
+## 8. v0.4 — ablation controls (pre-registered)
+
+Response to the internal ARS review of the manuscript (24 Nov 2026): the two RQ2 ablations did not
+isolate tag information from capacity, nor the auxiliary task from its defective `hours` target.
+Plan, rules and analysis are fixed in `docs/2026-12-ablation-preregistration.md` before any run;
+Colab steps in `docs/2026-12-ablation-runbook.md`.
+
+| Change | Detail | Verified by (`tests/test_ablation_controls.py`, `tests/test_analysis_scripts.py`) |
+| --- | --- | --- |
+| Variant `shuffled_content` | Architecture of `full`; game × tag rows permuted across games with `default_rng(10000 + seed)`; permuted matrix stored in the checkpoint buffer | `test_tag_permutation_is_seeded_and_a_permutation`, `test_shuffled_content_trains_and_reloads_permuted_tags` |
+| Variant `clean_target` | Architecture of `full`; L1 playtime loss only on games whose training-year p99 of recorded hours (hours > 0) is < 500 h; exclusions logged in `training.json` (`regression_filter`) | `test_regression_game_mask_rule`, `test_clean_target_trains_and_logs_filter` |
+| Original variants unchanged | `full`, `no_content`, `single_task` keep their model specs and training signatures (checked against v0.3.1 values); v0.3.1 checkpoints load and score with v0.4 code (checked manually on synthetic runs) | `test_original_variants_are_unchanged` |
+| Bug fix: tag buffer aliasing | `NFFMTL` registered `torch.as_tensor(tag_matrix)`, which on CPU shares memory with the caller's array, so an in-place edit or `load_state_dict` wrote into `data.tag_matrix`. Now copied with `torch.tensor`. No effect on the published CUDA runs (`.to("cuda")` copies) and none for variants that never modify the buffer | `test_model_buffer_does_not_alias_data_tags` |
+| `scripts/analyze_ablation.py` | Seed-level Welch and exact permutation tests (no seed pairing), hierarchical seed × user bootstrap (Poisson user weights shared across models), Holm over six contrasts, pre-registered equivalence verdict for C3 | `test_welch_and_exact_permutation`, `test_holm_and_verdicts`, `test_bootstrap_centres_on_the_difference` |
+| `scripts/hours_wrap_check.py` | Descriptive wrap signature of `hours` (10-hour bins, heavy games vs others, by review year, 999.0–1000.0 cells) | run on simulated wrapped data |
+
+Test results (Python 3.13, CPU, torch 2.15.0, implicit 0.7.3): **72 passed, 3 skipped** (CUDA).
+New code changes `code_sha256`; the analysis script compares runs by data, protocol and training
+settings (all equal apart from the variant), not by code hash.

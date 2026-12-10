@@ -28,7 +28,8 @@ class NFFMTL(nn.Module):
         self.item_emb = nn.Embedding(n_items, d)
         nn.init.xavier_uniform_(self.user_emb.weight)
         nn.init.xavier_uniform_(self.item_emb.weight)
-        self.register_buffer("tags", torch.as_tensor(tag_matrix, dtype=torch.float32))
+        # copy: the buffer must never share memory with the caller's array (in-place edits, load_state_dict)
+        self.register_buffer("tags", torch.tensor(np.asarray(tag_matrix), dtype=torch.float32))
         self.content = nn.Sequential(nn.Linear(tag_matrix.shape[1], d), nn.ReLU()) if use_content else None
         self.fc1 = nn.Linear(d * (3 if use_content else 2), h1)
         self.bn1 = nn.BatchNorm1d(h1)

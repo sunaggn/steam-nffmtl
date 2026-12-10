@@ -682,7 +682,7 @@ def main(argv: list[str] | None = None) -> None:
         if name == "prepare":
             p.add_argument("--force", action="store_true", help="rebuild even if a matching cache exists")
         if name == "estimate":
-            p.add_argument("--variant", default="full", choices=["full", "no_content", "single_task"])
+            p.add_argument("--variant", default="full", choices=["full", "no_content", "single_task", "shuffled_content", "clean_target"])
         if name in ("baselines", "evaluate"):
             p.add_argument("--split", default="val", choices=["val", "test"])
             p.add_argument("--allow-reevaluate", action="store_true")
@@ -690,7 +690,7 @@ def main(argv: list[str] | None = None) -> None:
             p.add_argument("--seed", type=int, default=0)
             p.add_argument("--only", nargs="*")
         if name == "train":
-            p.add_argument("--variant", default="full", choices=["full", "no_content", "single_task"])
+            p.add_argument("--variant", default="full", choices=["full", "no_content", "single_task", "shuffled_content", "clean_target"])
             p.add_argument("--seeds", type=int, nargs="+", default=[0])
         if name == "evaluate":
             p.add_argument("--run", required=True, help="training run folder containing checkpoint_best.pt")

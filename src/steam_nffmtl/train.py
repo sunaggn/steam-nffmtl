@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import scipy.sparse as sp
 import torch
 import torch.nn as nn
@@ -23,7 +24,50 @@ VARIANTS = {
     "full": {"use_content": True, "use_mtl": True},
     "no_content": {"use_content": False, "use_mtl": True},
     "single_task": {"use_content": True, "use_mtl": False},
+    # v0.4 ablation controls (docs/2026-12-ablation-preregistration.md). Extra keys appear only in
+    # these variants, so the specs and signatures of the three original variants are unchanged.
+    # Capacity-matched tag control: each game gets another game's tag vector (permutation drawn
+    # with numpy default_rng(TAG_PERMUTATION_OFFSET + seed)); architecture identical to "full".
+    "shuffled_content": {"use_content": True, "use_mtl": True, "tag_permutation": "rows_across_games"},
+    # Auxiliary task on a wrap-robust target: the L1 playtime loss uses only rows of games whose
+    # training-year 99th percentile of recorded hours (rows with hours > 0) is below 500 h.
+    "clean_target": {"use_content": True, "use_mtl": True,
+                     "reg_game_rule": {"quantile": 0.99, "max_hours": 500.0}},
 }
+TAG_PERMUTATION_OFFSET = 10_000
+
+
+def tag_permutation(n_items: int, seed: int) -> np.ndarray:
+    """Row permutation of the game x tag matrix used by the ``shuffled_content`` variant."""
+    return np.random.default_rng(TAG_PERMUTATION_OFFSET + seed).permutation(n_items)
+
+
+def regression_game_mask(data: PreparedData, quantile: float, max_hours: float) -> tuple[np.ndarray, dict[str, Any]]:
+    """Games kept in the playtime loss by the ``clean_target`` rule (training years only).
+
+    A game is kept if the ``quantile`` of its recorded hours over training rows with hours > 0
+    is below ``max_hours``. Returns a boolean array over catalog games and a report.
+    """
+    tr = data.train
+    hl = np.asarray(tr["hours_log"], dtype=np.float64)
+    items = np.asarray(tr["i"])
+    pos = hl > 0
+    keep = np.ones(data.n_items, dtype=bool)
+    if pos.any():
+        q = pd.Series(hl[pos]).groupby(items[pos]).quantile(quantile)
+        bad = q.index[q.to_numpy() >= np.log1p(max_hours)].to_numpy()
+        keep[bad] = False
+    rows_reg = int(pos.sum())
+    rows_kept = int((pos & keep[items]).sum())
+    report = {"rule": f"q{quantile:g}(hours | hours>0, training years) < {max_hours:g} h",
+              "games_with_reg_rows": int(len(np.unique(items[pos]))) if pos.any() else 0,
+              "games_excluded": int((~keep).sum()),
+              "excluded_app_ids_top20_by_rows": [int(data.item_ids[g]) for g in
+                                                 pd.Series(items[pos & ~keep[items]]).value_counts().index[:20]]
+              if pos.any() else [],
+              "regression_rows_before": rows_reg, "regression_rows_after": rows_kept,
+              "regression_rows_removed_share": round(1 - rows_kept / rows_reg, 6) if rows_reg else 0.0}
+    return keep, report
 
 
 class ExactNegativeSampler:
@@ -213,6 +257,21 @@ def train_nffmtl(data: PreparedData, cfg: ExperimentConfig, variant: str, seed: 
     model = build_model(data, cfg, variant).to(device)
     flags = VARIANTS[variant]
     tensors = training_tensors(data, cfg.task.primary, t.reg_min_hours, device)
+    extra: dict[str, Any] = {}
+    if flags.get("tag_permutation"):
+        perm = tag_permutation(data.n_items, seed)
+        with torch.no_grad():
+            model.tags.copy_(model.tags[torch.as_tensor(perm, device=model.tags.device)])
+        extra["tag_permutation"] = {"rng_seed": TAG_PERMUTATION_OFFSET + seed,
+                                    "fixed_points": int((perm == np.arange(len(perm))).sum())}
+        logger.info("tag matrix rows permuted across games (rng seed %d)", TAG_PERMUTATION_OFFSET + seed)
+    if flags.get("reg_game_rule"):
+        rule = flags["reg_game_rule"]
+        keep, report = regression_game_mask(data, rule["quantile"], rule["max_hours"])
+        tensors["hm"] = tensors["hm"] & torch.as_tensor(keep, device=device)[tensors["i"]]
+        extra["regression_filter"] = report
+        logger.info("clean target: %d games excluded, %.2f%% of regression rows removed",
+                    report["games_excluded"], 100 * report["regression_rows_removed_share"])
     interactions = _csr(data.train["u"], data.train["i"], (data.n_users, data.n_items))
     gen = torch.Generator(device=device).manual_seed(seed)
     sampler = ExactNegativeSampler(interactions, device, gen)
@@ -299,5 +358,5 @@ def train_nffmtl(data: PreparedData, cfg: ExperimentConfig, variant: str, seed: 
             "model_spec": ckpt["model_spec"], "parameters": count_parameters(model),
             "train_task": ckpt["train_task"], "training_signature": ckpt["training_signature"],
             "training_settings": ckpt["training_settings"], "config_id": ckpt["config_id"],
-            "stage": ckpt["stage"]}
+            "stage": ckpt["stage"], **extra}
     return model, info
