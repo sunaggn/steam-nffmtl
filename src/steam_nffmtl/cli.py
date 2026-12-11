@@ -525,7 +525,7 @@ def cmd_preflight(out: str | None, require_cuda: bool = False) -> dict[str, Any]
 
 
 TUNABLE = {"tagknn": "TagKNN", "itemknn": "ItemKNN-CF", "bpr": "BPR-MF", "als": "ALS", "ease": "EASE",
-           "nffmtl": "NFF-MTL"}
+           "nffmtl": "NFF-MTL", "bpr_uniform": "BPR-uniform"}
 
 
 def tuning_candidates(space: dict[str, list[Any]], n_trials: int, seed: int, key: str) -> tuple[list[dict[str, Any]], int]:
@@ -706,7 +706,8 @@ def main(argv: list[str] | None = None) -> None:
         if name == "inspect-legacy":
             p.add_argument("--checkpoint", default="nff_mtl_best.pth")
         if name == "tune":
-            p.add_argument("--models", nargs="+", default=["tagknn", "itemknn", "bpr", "als", "ease", "nffmtl"])
+            p.add_argument("--models", nargs="+", default=["tagknn", "itemknn", "bpr", "als", "ease", "nffmtl"],
+                           help="bpr_uniform (v0.5, exploratory) is tuned only when named")
     p = sub.add_parser("smoke")
     p.add_argument("--out", default="runs_smoke")
     p.add_argument("--config", default=str(Path(__file__).resolve().parents[2] / "configs" / "smoke.yaml"))

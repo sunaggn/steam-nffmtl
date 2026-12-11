@@ -179,6 +179,96 @@ class ImplicitMFScorer:
         return np.einsum("ij,ij->i", self.user_factors[users], self.item_factors[items]).astype(np.float64)
 
 
+class TorchBPRScorer:
+    """BPR-MF with uniformly sampled negatives (PyTorch).
+
+    ``implicit``'s BPR draws the negative item from the non-zero entries of the
+    interaction matrix, i.e. proportionally to popularity, which [25] found to
+    perform poorly. This variant samples negatives uniformly over the training
+    catalog, re-drawing negatives that are training positives of the user once
+    (remaining collisions are rare and kept). Score = p_u . q_i + b_i.
+    """
+
+    def __init__(self, profile: sp.csr_matrix, params: dict[str, Any], seed: int,
+                 name: str = "BPR-uniform", device: str | None = None) -> None:
+        import torch
+
+        p = dict(params)
+        factors = int(p.get("factors", 128))
+        lr = float(p.get("learning_rate", 0.003))
+        reg = float(p.get("regularization", 1e-5))
+        epochs = int(p.get("epochs", 30))
+        batch = int(p.get("batch_size", 65536))
+        self.name = name
+        dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        coo = profile.tocoo()
+        n_users, n_items = profile.shape
+        gen = torch.Generator(device="cpu").manual_seed(int(seed))
+        torch.manual_seed(int(seed))
+        u_all = torch.as_tensor(coo.row.astype(np.int64))
+        i_all = torch.as_tensor(coo.col.astype(np.int64))
+        # sorted (user * n_items + item) keys for a vectorised "is training positive" check
+        keys = np.sort(coo.row.astype(np.int64) * n_items + coo.col.astype(np.int64))
+        keys_t = torch.as_tensor(keys, device=dev)
+        P = torch.nn.Embedding(n_users, factors, sparse=True).to(dev)
+        Q = torch.nn.Embedding(n_items, factors, sparse=True).to(dev)
+        B = torch.nn.Embedding(n_items, 1, sparse=True).to(dev)
+        torch.nn.init.normal_(P.weight, std=0.01, generator=None)
+        torch.nn.init.normal_(Q.weight, std=0.01)
+        torch.nn.init.zeros_(B.weight)
+        opt = torch.optim.SparseAdam(list(P.parameters()) + list(Q.parameters()) + list(B.parameters()), lr=lr)
+        n = len(u_all)
+        self.history: list[float] = []
+
+        def is_pos(u: Any, j: Any) -> Any:
+            k = u * n_items + j
+            idx = torch.searchsorted(keys_t, k).clamp(max=len(keys_t) - 1)
+            return keys_t[idx] == k
+
+        for _ in range(epochs):
+            perm = torch.randperm(n, generator=gen)
+            total = 0.0
+            for s in range(0, n, batch):
+                b = perm[s:s + batch]
+                u = u_all[b].to(dev, non_blocking=True)
+                i = i_all[b].to(dev, non_blocking=True)
+                j = torch.randint(0, n_items, (len(b),), device=dev)
+                clash = is_pos(u, j)
+                if bool(clash.any()):
+                    j[clash] = torch.randint(0, n_items, (int(clash.sum()),), device=dev)
+                pu, qi, qj = P(u), Q(i), Q(j)
+                x = (pu * (qi - qj)).sum(1) + B(i).squeeze(1) - B(j).squeeze(1)
+                loss = -torch.nn.functional.logsigmoid(x).mean() + reg * (
+                    pu.pow(2).sum(1) + qi.pow(2).sum(1) + qj.pow(2).sum(1)).mean()
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                total += float(loss.detach()) * len(b)
+            self.history.append(total / n)
+        self.user_factors = P.weight.detach().float().cpu().numpy()
+        self.item_factors = Q.weight.detach().float().cpu().numpy()
+        self.item_bias = B.weight.detach().float().cpu().numpy().ravel()
+        if self.user_factors.shape[0] != n_users or self.item_factors.shape[0] != n_items:
+            raise AssertionError("BPR-uniform: factor shapes do not match the profile matrix")
+
+    def score(self, users: np.ndarray) -> np.ndarray:
+        """Dot products plus item bias for every game."""
+        return (self.user_factors[users] @ self.item_factors.T + self.item_bias[None, :]).astype(np.float64)
+
+    def score_pairs(self, users: np.ndarray, items: np.ndarray) -> np.ndarray:
+        """Row-wise scores for aligned pairs."""
+        return (np.einsum("ij,ij->i", self.user_factors[users], self.item_factors[items])
+                + self.item_bias[items]).astype(np.float64)
+
+
+class CountPopularityScorer(PopularityScorer):
+    """Popularity from an externally supplied count vector (e.g. one calendar year)."""
+
+    def __init__(self, counts: np.ndarray, name: str) -> None:
+        self.name = name
+        self.pop = np.asarray(counts, dtype=np.float64).ravel()
+
+
 def ease_cost_estimate(n_items: int, device: str = "cpu") -> dict[str, float]:
     """Peak memory (GB) of :class:`EASEScorer` as implemented (float64 Gram and inverse).
 
@@ -273,9 +363,9 @@ class EASEScorer:
 
 
 BASELINE_KEYS = {"Random": "random", "Popularity": "popularity", "TagKNN": "tagknn", "ItemKNN-CF": "itemknn",
-                 "BPR-MF": "bpr", "ALS": "als", "EASE": "ease"}
+                 "BPR-MF": "bpr", "ALS": "als", "EASE": "ease", "BPR-uniform": "bpr_uniform"}
 DEFAULT_ENABLED = {"random": True, "popularity": True, "tagknn": True, "itemknn": True, "bpr": True,
-                   "als": True, "ease": False}
+                   "als": True, "ease": False, "bpr_uniform": False}
 
 
 def make_baseline(key: str, profile: sp.csr_matrix, tag_matrix: np.ndarray, params: dict[str, Any],
@@ -295,6 +385,8 @@ def make_baseline(key: str, profile: sp.csr_matrix, tag_matrix: np.ndarray, para
         return ImplicitMFScorer(key, profile, p, seed, use_gpu, expected_users=n_users, expected_items=n_items)
     if key == "ease":
         return EASEScorer(profile, **p)
+    if key == "bpr_uniform":
+        return TorchBPRScorer(profile, p, seed)
     raise ValueError(f"Unknown baseline key {key!r}")
 
 
@@ -319,8 +411,8 @@ def build_baselines(profile: sp.csr_matrix, tag_matrix: np.ndarray, cfg: dict[st
 
 def seed_dependent(name: str) -> bool:
     """Whether repeated seeds change this baseline's output."""
-    return name in {"Random", "BPR-MF", "ALS"}
+    return name in {"Random", "BPR-MF", "ALS", "BPR-uniform"}
 
 
-__all__ = ["RandomScorer", "PopularityScorer", "TagKNNScorer", "ItemKNNCFScorer", "ImplicitMFScorer",
+__all__ = ["RandomScorer", "PopularityScorer", "CountPopularityScorer", "TorchBPRScorer", "TagKNNScorer", "ItemKNNCFScorer", "ImplicitMFScorer",
            "EASEScorer", "ease_cost_estimate", "available_memory_gb", "BASELINE_KEYS", "make_baseline", "baseline_factories", "build_baselines", "seed_dependent"]

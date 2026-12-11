@@ -166,3 +166,20 @@ Colab steps in `docs/2026-12-ablation-runbook.md`.
 Test results (Python 3.13, CPU, torch 2.15.0, implicit 0.7.3): **72 passed, 3 skipped** (CUDA).
 New code changes `code_sha256`; the analysis script compares runs by data, protocol and training
 settings (all equal apart from the variant), not by code hash.
+
+## 9. v0.5 — exploratory baselines and table collection (added after test results were seen)
+
+These additions answer reviewer points on baseline strength (internal ARS review, domain W1).
+They were **not** part of the pre-registration and are reported as exploratory, like EASE.
+
+* `BPR-uniform` (`baselines.bpr_uniform`, `TorchBPRScorer`): BPR-MF in PyTorch with negatives drawn
+  uniformly over the training catalog (one re-draw when the negative is a training positive) and an
+  item bias. `implicit`'s BPR draws negatives from the non-zero entries, i.e. by popularity.
+  Tuned with the same budget as the other models (`tune --models bpr_uniform`, 3 validation
+  candidates from a 27-point grid in `tuning.spaces.bpr_uniform`), then seeds 0–4 on test.
+* `scripts/recent_popularity.py`: Popularity from one calendar year of positive reviews.
+  `Popularity-2020` uses the last training year; `Popularity-2021` uses the validation year and is a
+  reference only (no other model uses 2021 as input).
+* `scripts/collect_tables.py`: per-seed table, list properties at K=20 with AUC (Table 6 rows) and
+  the full tuning record, from saved result files only.
+* Tests: `tests/test_v05_extras.py`.

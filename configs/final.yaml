@@ -56,5 +56,6 @@ baselines:
   bpr: {enabled: true, factors: 64, learning_rate: 0.01, regularization: 0.01, iterations: 100}
   als: {enabled: true, factors: 64, regularization: 0.1, alpha: 1.0, iterations: 15}
   ease: {enabled: false, l2: 500.0, max_items: 40000, device: cuda, memory_fraction: 0.8}   # enable after `estimate`
+  bpr_uniform: {enabled: false, factors: 128, learning_rate: 0.003, regularization: 0.00001, epochs: 30, batch_size: 65536}   # v0.5, exploratory
   use_gpu: {enabled: false}
 runs_dir: /content/drive/MyDrive/steamRS/runs_final
